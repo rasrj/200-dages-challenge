@@ -185,6 +185,20 @@
   .sum-line.ok b{color:var(--success);}
   .run-person-row{display:flex;align-items:center;gap:10px;background:var(--panel-2);border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin-bottom:8px;font-size:14px;}
   .run-person-row input[type=checkbox]{width:18px;height:18px;accent-color:var(--xmas-green);}
+  .run-section{border-top:1px solid var(--line);padding-top:16px;margin-bottom:16px;}
+  .run-section h3{font-size:15px;margin:0 0 4px;}
+  .run-section .hint{color:var(--muted);font-size:12px;margin-bottom:12px;line-height:1.4;}
+  .km-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;}
+  .km-chip{position:relative;}
+  .km-chip input{position:absolute;opacity:0;pointer-events:none;}
+  .km-chip span{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:46px;border:1px solid var(--line);background:var(--panel-2);border-radius:8px;font-weight:700;font-size:13px;cursor:pointer;transition:.12s;}
+  .km-chip span small{font-size:9px;font-weight:600;color:var(--muted);margin-top:1px;}
+  .km-chip input:checked + span{background:var(--xmas-green);border-color:var(--xmas-green);color:#fff;}
+  .km-chip input:checked + span small{color:#d8f5e4;}
+  .km-chip input:disabled + span{opacity:.35;cursor:not-allowed;text-decoration:line-through;}
+  .run-sum{font-size:13px;color:var(--muted);margin-top:10px;}
+  .run-sum b{color:var(--text);}
+  .other-run{font-size:12.5px;color:var(--muted);margin-top:12px;}
   .modal-actions{display:flex;gap:10px;}
   .btn{flex:1;padding:11px;border-radius:9px;border:none;font-weight:700;font-size:14px;cursor:pointer;font-family:'Inter',sans-serif;}
   .btn.primary{background:var(--accent);color:#12151a;}
@@ -303,13 +317,7 @@
       <div class="sum-line" id="sumLine"></div>
     </div>
 
-    <div id="runFields" style="display:none;">
-      <div class="field">
-        <label>Dagens distance · én ubrugt distance fra 1–24 km</label>
-        <select id="runKmSelect"></select>
-      </div>
-      <div id="runPersonRows"></div>
-    </div>
+    <div id="runFields" class="run-section" style="display:none;"></div>
 
     <div class="modal-actions">
       <button class="btn ghost" id="mCancel">Annuller</button>
@@ -358,8 +366,10 @@ let currentUser = 'a';
 let openDay = null;
 let openDayIsRun = false;
 let numEx = 1;
-let entries = {};   // rep-challenge entries: entries['rasmus'][day] = {...}
-let runEntries = {}; // shared julekalender entries: runEntries[day] = {km, doneRasmus, doneKatrine}
+let entries = {};   // entries['rasmus'][day] = {exercises, runs:[km...], completed}
+// Julekalender: hver person løber distancerne 1–24 km én gang hver i løbet af 1.–24. december
+// (Katrine løber det halve). Distancerne gemmes på den dag, de blev løbet, i data.runs.
+const RUN_DISTANCES = 24;
 
 function dateForDay(d){
   const dt = new Date(START);
@@ -487,20 +497,6 @@ async function loadUserEntries(userKey){
   return map;
 }
 
-async function loadRunEntries(){
-  const map = {};
-  try{
-    const {data, error} = await supabaseClient
-      .from('challenge_entries')
-      .select('*')
-      .eq('kind', 'run');
-    if(error) throw error;
-    for(const row of (data || [])) map[row.day] = row.data;
-  }catch(e){ console.error('Kunne ikke hente julekalender fra Supabase', e); }
-  runEntries = map;
-  return map;
-}
-
 async function saveEntry(userKey, day, data){
   try{
     const {error} = await supabaseClient
@@ -531,35 +527,20 @@ async function deleteEntry(userKey, day){
   }catch(e){ console.error('Kunne ikke slette', e); return false; }
 }
 
-async function saveRunEntry(day, data){
-  try{
-    const {error} = await supabaseClient
-      .from('challenge_entries')
-      .upsert({
-        id: `run:${day}`,
-        kind: 'run',
-        person: 'shared',
-        day: day,
-        data: data
-      }, {onConflict:'id'});
-    if(error) throw error;
-    runEntries[day] = data;
-    return true;
-  }catch(e){ console.error('Kunne ikke gemme løbedag', e); return false; }
+// ---- julekalender-hjælpere ----
+function runsOn(userKey, day){
+  return (entries[userKey]?.[day]?.runs || []).map(Number);
 }
-
-async function deleteRunEntry(day){
-  try{
-    const {error} = await supabaseClient
-      .from('challenge_entries')
-      .delete()
-      .eq('id', `run:${day}`);
-    if(error) throw error;
-    delete runEntries[day];
-    return true;
-  }catch(e){ console.error('Kunne ikke slette løbedag', e); return false; }
+function allRuns(userKey){
+  const out = [];
+  for(const d in (entries[userKey] || {})){
+    for(const km of runsOn(userKey, parseInt(d,10))) out.push({km, day:parseInt(d,10)});
+  }
+  return out;
 }
-
+function kmFor(userKey, km){ return userKey==='katrine' ? km/2 : km; }
+function fmtKm(n){ return String(n).replace('.', ','); }
+function totalKm(userKey){ return allRuns(userKey).reduce((s,r)=>s+kmFor(userKey, r.km), 0); }
 
 function launchConfetti(){
   for(let i=0;i<95;i++){
@@ -665,10 +646,6 @@ const KATRINE_MESSAGES = [
 
 function todayCompletedForUser(day){
   if(day < 1 || day > TOTAL_DAYS) return false;
-  if(isRunDay(day)){
-    const re = runEntries[day];
-    return currentUser==='a' ? !!re?.doneRasmus : !!re?.doneKatrine;
-  }
   const key = currentUser==='a' ? 'rasmus' : 'katrine';
   return !!entries[key]?.[day]?.completed;
 }
@@ -747,7 +724,7 @@ document.getElementById('dailyMessageBtn').addEventListener('click', ()=>{
 async function renderAll(){
   const today = todayDayIndex();
   document.getElementById('heroNum').textContent = today>=1 && today<=TOTAL_DAYS ? `DAG ${today} AF ${TOTAL_DAYS}` : (today<1 ? 'STARTER SNART' : 'CHALLENGE FÆRDIG');
-  await Promise.all([loadCustomExercises(), loadUserEntries('rasmus'), loadUserEntries('katrine'), loadRunEntries()]);
+  await Promise.all([loadCustomExercises(), loadUserEntries('rasmus'), loadUserEntries('katrine')]);
   renderStats();
   renderGrid();
   renderOverview();
@@ -755,10 +732,6 @@ async function renderAll(){
 }
 
 function isDoneFor(side, d){
-  if(isRunDay(d)){
-    const re = runEntries[d];
-    return side==='a' ? !!re?.doneRasmus : !!re?.doneKatrine;
-  }
   const map = entries[USERS[side].key] || {};
   return !!map[d]?.completed;
 }
@@ -780,14 +753,16 @@ function renderStats(){
   const today = todayDayIndex();
   const mapA = entries['rasmus'] || {};
   const mapB = entries['katrine'] || {};
-  const doneA = Object.values(mapA).filter(e=>e.completed).length + Object.values(runEntries).filter(e=>e.doneRasmus).length;
-  const doneB = Object.values(mapB).filter(e=>e.completed).length + Object.values(runEntries).filter(e=>e.doneKatrine).length;
+  const doneA = Object.values(mapA).filter(e=>e.completed).length;
+  const doneB = Object.values(mapB).filter(e=>e.completed).length;
   const streakA = computeStreak('a', today);
   const streakB = computeStreak('b', today);
+  const dec = dateForDay(Math.max(1, today)).getMonth()===11;
+  const runLine = (key)=> dec ? `<div class="l">🎅 ${allRuns(key).length}/${RUN_DISTANCES} distancer · ${fmtKm(totalKm(key))} km</div>` : '';
   const strip = document.getElementById('statStrip');
   strip.innerHTML = `
-    <div class="stat-card"><div class="n" style="color:var(--user-a)">${doneA}/${TOTAL_DAYS}</div><div class="l">Rasmus gennemført · 🔥 ${streakA} dage i træk</div></div>
-    <div class="stat-card"><div class="n" style="color:var(--user-b)">${doneB}/${TOTAL_DAYS}</div><div class="l">Katrine gennemført · 🔥 ${streakB} dage i træk</div></div>
+    <div class="stat-card"><div class="n" style="color:var(--user-a)">${doneA}/${TOTAL_DAYS}</div><div class="l">Rasmus gennemført · 🔥 ${streakA} ${streakA===1?"dag":"dage"} i træk</div>${runLine('rasmus')}</div>
+    <div class="stat-card"><div class="n" style="color:var(--user-b)">${doneB}/${TOTAL_DAYS}</div><div class="l">Katrine gennemført · 🔥 ${streakB} ${streakB===1?"dag":"dage"} i træk</div>${runLine('katrine')}</div>
   `;
 }
 
@@ -809,18 +784,15 @@ function renderGrid(){
 
     if(isRunDay(d)) cell.innerHTML += `<span class="hat">🎅</span>`;
 
-    let doneA, doneB;
+    const doneA = !!(mapA[d] && mapA[d].completed);
+    const doneB = !!(mapB[d] && mapB[d].completed);
+    cell.innerHTML += `<span class="dnum">${d}</span><span class="datestr-mini">${fmtDateMini(dt)}</span>`;
     if(runDay){
-      const re = runEntries[d];
-      doneA = !!(re && re.doneRasmus);
-      doneB = !!(re && re.doneKatrine);
-      cell.innerHTML += `<span class="dnum">${d}</span><span class="datestr-mini">${fmtDateMini(dt)}</span>`;
-      cell.innerHTML += re && re.km ? `<span class="target km-set">${re.km} km</span>` : `<span class="target">vælg km</span>`;
-    } else {
-      doneA = !!(mapA[d] && mapA[d].completed);
-      doneB = !!(mapB[d] && mapB[d].completed);
-      cell.innerHTML += `<span class="dnum">${d}</span><span class="datestr-mini">${fmtDateMini(dt)}</span>`;
-      cell.innerHTML += ``;
+      const key = USERS[currentUser].key;
+      const runs = runsOn(key, d);
+      cell.innerHTML += runs.length
+        ? `<span class="target km-set">${runs.map(km=>fmtKm(kmFor(key, km))).join('+')} km</span>`
+        : `<span class="target">🏃</span>`;
     }
 
     const currentDone = currentUser==='a' ? doneA : doneB;
@@ -879,19 +851,19 @@ function renderOverview(){
   const {exTotals: exB, grTotals: grB} = groupTotals(mapB);
   const exLabels = Object.fromEntries(EXERCISES.map(e=>[e.id, e.label]));
 
-  const kmRasmus = Object.values(runEntries).filter(e=>e.doneRasmus).reduce((s,e)=>s+(e.km||0),0);
-  const kmKatrine = Object.values(runEntries).filter(e=>e.doneKatrine).reduce((s,e)=>s+((e.km||0)/2),0);
+  const kmRasmus = `${fmtKm(totalKm('rasmus'))} km i alt · ${allRuns('rasmus').length}/${RUN_DISTANCES} distancer`;
+  const kmKatrine = `${fmtKm(totalKm('katrine'))} km i alt · ${allRuns('katrine').length}/${RUN_DISTANCES} distancer`;
 
   const ovA = document.getElementById('ovA');
   const ovB = document.getElementById('ovB');
   ovA.innerHTML = `
     <div class="ov-section"><h3>Øvelser (reps i alt)</h3><div id="ovAex"></div></div>
     <div class="ov-section"><h3>Muskelgrupper</h3><div id="ovAgr"></div></div>
-    <div class="ov-section"><h3>🎅 Løb i december</h3><div class="empty-note" style="padding:0;color:var(--text);font-size:14px;">${kmRasmus} km i alt</div></div>`;
+    <div class="ov-section"><h3>🎅 Løb i december</h3><div class="empty-note" style="padding:0;color:var(--text);font-size:14px;">${kmRasmus}</div></div>`;
   ovB.innerHTML = `
     <div class="ov-section"><h3>Øvelser (reps i alt)</h3><div id="ovBex"></div></div>
     <div class="ov-section"><h3>Muskelgrupper</h3><div id="ovBgr"></div></div>
-    <div class="ov-section"><h3>🎅 Løb i december</h3><div class="empty-note" style="padding:0;color:var(--text);font-size:14px;">${kmKatrine} km i alt</div></div>`;
+    <div class="ov-section"><h3>🎅 Løb i december</h3><div class="empty-note" style="padding:0;color:var(--text);font-size:14px;">${kmKatrine}</div></div>`;
   renderBars(document.getElementById('ovAex'), exA, 'var(--user-a)', exLabels);
   renderBars(document.getElementById('ovAgr'), grA, 'var(--user-a)');
   renderBars(document.getElementById('ovBex'), exB, 'var(--user-b)', exLabels);
@@ -902,23 +874,16 @@ function renderOverview(){
 function openModal(day){
   openDay = day;
   openDayIsRun = isRunDay(day);
-  document.getElementById('mDate').textContent = fmtDate(dateForDay(day)) + (openDayIsRun ? ' · julekalender' : ` · registreres for ${USERS[currentUser].name}`);
-  document.getElementById('normalFields').style.display = openDayIsRun ? 'none' : 'block';
+  const key = USERS[currentUser].key;
+  const existing = (entries[key] || {})[day];
+  document.getElementById('mDate').textContent = fmtDate(dateForDay(day)) + ` · registreres for ${USERS[currentUser].name}`;
+  numEx = existing?.exercises?.length || 1;
+  document.getElementById('mTitle').textContent = `Dag ${day} · ${day} reps` + (openDayIsRun ? ' · 🎅' : '');
+  document.getElementById('stepVal').textContent = numEx;
+  document.getElementById('mClear').style.display = existing ? 'block' : 'none';
+  renderExerciseFields(existing);
   document.getElementById('runFields').style.display = openDayIsRun ? 'block' : 'none';
-
-  if(openDayIsRun){
-    document.getElementById('mTitle').textContent = `Dag ${day} · 🎅 Julekalender`;
-    document.getElementById('mClear').style.display = runEntries[day] ? 'block' : 'none';
-    renderRunFields(day);
-  } else {
-    const key = currentUser==='a' ? 'rasmus' : 'katrine';
-    const existing = (entries[key] || {})[day];
-    numEx = existing?.exercises?.length || 1;
-    document.getElementById('mTitle').textContent = `Dag ${day} · ${day} reps`;
-    document.getElementById('stepVal').textContent = numEx;
-    document.getElementById('mClear').style.display = existing ? 'block' : 'none';
-    renderExerciseFields(existing);
-  }
+  if(openDayIsRun) renderRunFields(day);
   document.getElementById('overlay').dataset.open = 'true';
 }
 function closeModal(){
@@ -971,58 +936,50 @@ function updateSumLine(){
   line.className = 'sum-line' + (sum>=target ? ' ok' : '');
 }
 
-// ---- modal: december run day ----
-function usedKmExcluding(day){
-  const used = new Set();
-  for(const d in runEntries){
-    if(parseInt(d,10)===day) continue;
-    if(runEntries[d] && runEntries[d].km) used.add(runEntries[d].km);
-  }
-  return used;
-}
-// Det, der blev vist i løbe-dialogen, så vi kan se, hvad brugeren selv har ændret.
-let runShown = {a:false, b:false};
-
-async function fetchRunEntry(day){
-  const {data, error} = await supabaseClient
-    .from('challenge_entries')
-    .select('data')
-    .eq('id', `run:${day}`)
-    .maybeSingle();
-  if(error) throw error;
-  return data ? data.data : null;
-}
-
+// ---- modal: julekalender (kun egne løbeture) ----
 function renderRunFields(day){
-  const existing = runEntries[day];
-  const used = usedKmExcluding(day);
-  const select = document.getElementById('runKmSelect');
-  select.innerHTML = '';
-  for(let n=1;n<=24;n++){
-    if(used.has(n)) continue;
-    const opt = document.createElement('option');
-    opt.value = n; opt.textContent = `${n} km`;
-    select.appendChild(opt);
+  const key = USERS[currentUser].key;
+  const otherSide = currentUser==='a' ? 'b' : 'a';
+  const otherKey = USERS[otherSide].key;
+  const usedElsewhere = new Map(); // km -> dag
+  for(const r of allRuns(key)) if(r.day !== day) usedElsewhere.set(r.km, r.day);
+  const mine = new Set(runsOn(key, day));
+  const range = key==='katrine' ? '0,5–12 km' : '1–24 km';
+
+  let chips = '';
+  for(let n=1; n<=RUN_DISTANCES; n++){
+    const usedDay = usedElsewhere.get(n);
+    const sub = usedDay ? fmtDateMini(dateForDay(usedDay)) : 'km';
+    chips += `<label class="km-chip"><input type="checkbox" class="run-km" value="${n}" ${mine.has(n)?'checked':''} ${usedDay?'disabled':''}>
+      <span>${fmtKm(kmFor(key, n))}<small>${sub}</small></span></label>`;
   }
-  if(existing && existing.km) select.value = existing.km;
-  select.onchange = ()=>updateRunKmLabels();
-  runShown = {a: !!existing?.doneRasmus, b: !!existing?.doneKatrine};
-  renderRunPersonRows(existing);
+  const otherRuns = runsOn(otherKey, day);
+  const otherLine = otherRuns.length
+    ? `${USERS[otherSide].name} har løbet ${otherRuns.map(km=>fmtKm(kmFor(otherKey, km))).join(' + ')} km i dag.`
+    : `${USERS[otherSide].name} har ikke registreret løb i dag.`;
+
+  const box = document.getElementById('runFields');
+  box.innerHTML = `
+    <h3>🎅 Dagens løb</h3>
+    <div class="hint">Kryds de distancer af, du har løbet i dag (${range}). Du kan godt tage flere på én dag, fx 24 + 1. Overstregede er allerede løbet på en anden dag.</div>
+    <div class="km-grid">${chips}</div>
+    <div class="run-sum" id="runSum"></div>
+    <div class="other-run">${otherLine}</div>`;
+  box.querySelectorAll('.run-km').forEach(cb=>cb.addEventListener('change', updateRunSum));
+  updateRunSum();
 }
-function renderRunPersonRows(existing){
-  const container = document.getElementById('runPersonRows');
-  container.innerHTML = `
-    <label class="run-person-row"><input type="checkbox" id="runDoneA" ${existing?.doneRasmus ? 'checked':''}> Rasmus har løbet <b id="runKmA"></b></label>
-    <label class="run-person-row"><input type="checkbox" id="runDoneB" ${existing?.doneKatrine ? 'checked':''}> Katrine har løbet <b id="runKmB"></b></label>
-    <div class="settings-note" style="margin:0 0 14px;">I kan markere jeres egen tur hver for sig. Distancen er fælles for dagen.</div>
-  `;
-  updateRunKmLabels();
+function selectedRuns(){
+  return [...document.querySelectorAll('.run-km:checked')].map(cb=>parseInt(cb.value,10)).sort((a,b)=>b-a);
 }
-function updateRunKmLabels(){
-  const km = parseInt(document.getElementById('runKmSelect').value,10) || 1;
-  const a = document.getElementById('runKmA'); const b = document.getElementById('runKmB');
-  if(a) a.textContent = `${km} km`;
-  if(b) b.textContent = `${String(km/2).replace('.',',')} km`;
+function updateRunSum(){
+  const key = USERS[currentUser].key;
+  const runs = selectedRuns();
+  const el = document.getElementById('runSum');
+  if(!el) return;
+  const done = allRuns(key).filter(r=>r.day!==openDay).length + runs.length;
+  el.innerHTML = runs.length
+    ? `I dag: <b>${runs.map(km=>fmtKm(kmFor(key, km))).join(' + ')} = ${fmtKm(runs.reduce((s,km)=>s+kmFor(key,km),0))} km</b> · ${done}/${RUN_DISTANCES} distancer i alt`
+    : `Intet løb valgt i dag · ${done}/${RUN_DISTANCES} distancer i alt`;
 }
 
 document.getElementById('stepMinus').addEventListener('click', ()=>{
@@ -1037,58 +994,25 @@ document.getElementById('overlay').addEventListener('click', (e)=>{ if(e.target.
 
 document.getElementById('mSave').addEventListener('click', async ()=>{
   const day = openDay;
-  if(openDayIsRun){
-    const km = parseInt(document.getElementById('runKmSelect').value,10);
-    const checkedA = document.getElementById('runDoneA').checked;
-    const checkedB = document.getElementById('runDoneB').checked;
-
-    if(!km){ showToast('Vælg en distance'); return; }
-    if(!checkedA && !checkedB){
-      showToast('Markér hvem der har løbet');
-      return;
-    }
-
-    // Hent den nyeste version, så vi ikke overskriver den andens markering,
-    // hvis hun/han har gemt fra sin egen telefon i mellemtiden.
-    let fresh = null;
-    try{ fresh = await fetchRunEntry(day); }catch(e){ console.error('Kunne ikke hente nyeste løbedag', e); }
-    const doneRasmus = (checkedA !== runShown.a) ? checkedA : (fresh ? !!fresh.doneRasmus : checkedA);
-    const doneKatrine = (checkedB !== runShown.b) ? checkedB : (fresh ? !!fresh.doneKatrine : checkedB);
-
-    const wasDone = currentUser==='a' ? !!runEntries[day]?.doneRasmus : !!runEntries[day]?.doneKatrine;
-    const data = {km, doneRasmus, doneKatrine, savedAt: new Date().toISOString()};
-    const ok = await saveRunEntry(day, data);
-    if(ok){
-      showToast('Gemt ✓'); closeModal(); renderStats(); renderGrid(); renderOverview(); renderDailyMessage();
-      const nowDone = currentUser==='a' ? doneRasmus : doneKatrine;
-      if(!wasDone && nowDone && (day === 6 || day % 10 === 0)) celebrateMilestone(day, USERS[currentUser].name);
-    }
-    else{ showToast('Kunne ikke gemme – prøv igen'); }
-  } else {
-    const selects = [...document.querySelectorAll('.ex-select')];
-    const reps = [...document.querySelectorAll('.ex-reps')];
-    const exercises = selects.map((s,i)=>({ex: s.value, reps: parseInt(reps[i].value,10)||0}));
-    const key = currentUser==='a' ? 'rasmus' : 'katrine';
-    const wasAlreadyCompleted = !!((entries[key] || {})[day] && (entries[key] || {})[day].completed);
-    const data = {exercises, completed:true, savedAt: new Date().toISOString()};
-    const ok = await saveEntry(key, day, data);
-    if(ok){
-      showToast('Gemt ✓'); closeModal(); renderStats(); renderGrid(); renderOverview(); renderDailyMessage();
-      if(!wasAlreadyCompleted && (day === 6 || day % 10 === 0)) celebrateMilestone(day, USERS[currentUser].name);
-    }
-    else{ showToast('Kunne ikke gemme – prøv igen'); }
+  const selects = [...document.querySelectorAll('.ex-select')];
+  const reps = [...document.querySelectorAll('.ex-reps')];
+  const exercises = selects.map((s,i)=>({ex: s.value, reps: parseInt(reps[i].value,10)||0}));
+  const key = USERS[currentUser].key;
+  const wasAlreadyCompleted = !!entries[key]?.[day]?.completed;
+  const data = {exercises, completed:true, savedAt: new Date().toISOString()};
+  if(openDayIsRun) data.runs = selectedRuns();
+  const ok = await saveEntry(key, day, data);
+  if(ok){
+    showToast('Gemt ✓'); closeModal(); renderStats(); renderGrid(); renderOverview(); renderDailyMessage();
+    if(!wasAlreadyCompleted && (day === 6 || day % 10 === 0)) celebrateMilestone(day, USERS[currentUser].name);
   }
+  else{ showToast('Kunne ikke gemme – prøv igen'); }
 });
 document.getElementById('mClear').addEventListener('click', async ()=>{
   const day = openDay;
-  if(openDayIsRun){
-    const ok = await deleteRunEntry(day);
-    if(ok){ showToast('Løbedag ryddet'); closeModal(); renderStats(); renderGrid(); renderOverview(); renderDailyMessage(); }
-  } else {
-    const key = currentUser==='a' ? 'rasmus' : 'katrine';
-    const ok = await deleteEntry(key, day);
-    if(ok){ showToast('Registrering ryddet'); closeModal(); renderStats(); renderGrid(); renderOverview(); renderDailyMessage(); }
-  }
+  const key = USERS[currentUser].key;
+  const ok = await deleteEntry(key, day);
+  if(ok){ showToast('Registrering ryddet'); closeModal(); renderStats(); renderGrid(); renderOverview(); renderDailyMessage(); }
 });
 
 // ---- user switch & tabs ----
