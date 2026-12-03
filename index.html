@@ -894,27 +894,58 @@ function evenSplit(total, n){
   const base = Math.floor(total/n); const rem = total % n;
   return Array.from({length:n}, (_,i)=> base + (i<rem?1:0));
 }
+// Øvelser sorteret efter hvor mange dage den valgte person har lavet dem (flest først).
+function exercisesByUsage(){
+  const map = entries[USERS[currentUser].key] || {};
+  const days = {}; const reps = {};
+  for(const d in map){
+    const seen = new Set();
+    for(const item of (map[d]?.exercises || [])){
+      if(!seen.has(item.ex)){ days[item.ex] = (days[item.ex]||0) + 1; seen.add(item.ex); }
+      reps[item.ex] = (reps[item.ex]||0) + (item.reps||0);
+    }
+  }
+  return EXERCISES
+    .map((ex, idx)=>({ex, idx, days:days[ex.id]||0, reps:reps[ex.id]||0}))
+    .sort((a,b)=> b.days-a.days || b.reps-a.reps || a.idx-b.idx)
+    .map(o=>o.ex);
+}
+
+// Læs det, der står i felterne lige nu, så valg ikke forsvinder, når antallet ændres.
+function currentExerciseRows(){
+  const sels = [...document.querySelectorAll('.ex-select')];
+  const reps = [...document.querySelectorAll('.ex-reps')];
+  return sels.map((s,i)=>({ex:s.value, reps:parseInt(reps[i].value,10)||0}));
+}
+
 function renderExerciseFields(existing){
   const day = openDay;
   const container = document.getElementById('exerciseFields');
   container.innerHTML = '';
   const splits = evenSplit(day, numEx);
+  const ranked = exercisesByUsage();
+  const prevRows = (existing?.exercises || []).slice(0, numEx);
+  // Forslag til nye rækker: de mest brugte øvelser, der ikke allerede er valgt.
+  const taken = new Set(prevRows.map(r=>r.ex));
+  const suggestions = ranked.map(e=>e.id).filter(id=>!taken.has(id));
+  // Behold brugerens egne reps, hvis antallet af øvelser ikke er ændret; ellers fordel dagens mål jævnt.
+  const keepReps = !existing?._resplit && existing?.exercises?.length === numEx;
   for(let i=0;i<numEx;i++){
-    const prev = existing?.exercises?.[i];
+    const prev = prevRows[i];
     const row = document.createElement('div');
     row.className = 'exercise-row';
     const sel = document.createElement('select');
     sel.dataset.idx = i;
     sel.className = 'ex-select';
-    for(const ex of EXERCISES){
+    for(const ex of ranked){
       const opt = document.createElement('option');
       opt.value = ex.id; opt.textContent = ex.label;
       sel.appendChild(opt);
     }
-    if(prev) sel.value = prev.ex;
+    sel.value = prev ? prev.ex : (suggestions.shift() || ranked[0].id);
     const repsInput = document.createElement('input');
     repsInput.type = 'number'; repsInput.min = '0'; repsInput.className = 'ex-reps';
-    repsInput.value = prev ? prev.reps : splits[i];
+    repsInput.value = (prev && keepReps) ? prev.reps : splits[i];
     repsInput.dataset.idx = i;
     row.appendChild(sel);
     row.appendChild(repsInput);
@@ -983,10 +1014,10 @@ function updateRunSum(){
 }
 
 document.getElementById('stepMinus').addEventListener('click', ()=>{
-  if(numEx>1){ numEx--; document.getElementById('stepVal').textContent=numEx; renderExerciseFields(null); }
+  if(numEx>1){ numEx--; document.getElementById('stepVal').textContent=numEx; renderExerciseFields({exercises:currentExerciseRows().slice(0,numEx), _resplit:true}); }
 });
 document.getElementById('stepPlus').addEventListener('click', ()=>{
-  if(numEx<6){ numEx++; document.getElementById('stepVal').textContent=numEx; renderExerciseFields(null); }
+  if(numEx<6){ numEx++; document.getElementById('stepVal').textContent=numEx; renderExerciseFields({exercises:currentExerciseRows(), _resplit:true}); }
 });
 document.getElementById('mClose').addEventListener('click', closeModal);
 document.getElementById('mCancel').addEventListener('click', closeModal);
